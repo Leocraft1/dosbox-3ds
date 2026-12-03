@@ -1,172 +1,268 @@
-# Migrazione dosbox-3ds → dosbox-staging — piano e stato (Fase 0)
 
-Documento di lavoro. Riassume quanto emerso analizzando sia il fork
-abbandonato (`pre.zip`, stato attuale di Leocraft1/dosbox-3ds) sia il
-repository ufficiale `dosbox-staging/dosbox-staging` (clonato e ispezionato
-direttamente, non a memoria), e definisce il piano a fasi per la migrazione.
+---
 
-## 0. Decisioni già prese
+## Aggiornamento — Fase 2, primo pacchetto (backend dynrec ARM a 32 bit)
 
-- **Due binari separati**, build automatizzata via CI:
-  - `dosbox-3ds-legacy` → Old 3DS/2DS + New 3DS (bonus clock/RAM quando
-    disponibile). `SystemMode=80MB`, `SystemModeExt=124MB`.
-  - `dosbox-3ds-n3ds` → New 3DS/2DS esclusivo. `SystemModeExt=178MB`
-    (il massimo assoluto, non 174 — refuso da correggere nei tuoi appunti).
-  - Unica differenza funzionale tra i due profili: la riga `SystemModeExt`
-    nel rispettivo `.rsf`. Tutto il resto (clock 804MHz, L2 cache,
-    accesso al secondo core) è identico in entrambi.
-- Gestione di RAM/CPU per i modelli "inferiori" (Old 2DS/3DS con clock più
-  basso) **rimandata**, come concordato — i due profili sopra bastano per
-  ora e non precludono nulla in futuro.
-- Mouse via Circle Pad/C-Stick: **già implementato** nel fork abbandonato
-  (`ctr_input.cpp`, `axis_event()`), da riportare come riferimento diretto
-  quando si affronterà quel punto, non da riprogettare da zero.
-- UI a pannelli su schermo inferiore (tastiera/mouse/mapper/sistema): la
-  struttura attuale va presa come riferimento di partenza; il gesto
-  "tieni premuto ~0.5s al centro per attivare" va rivalutato in fase di
-  redesign (non necessariamente eliminato, ma reso scopribile — es.
-  un'icona o un prompt visivo al primo avvio).
+Consegna successiva alla Fase 0. Riassunto, dettagli nei file stessi e in
+`GLUE_CHECKLIST.md`.
 
-## 1. Verifica ambiente di test (New 3DS XL)
+### Decisioni prese in questa fase
 
-- **Luma3DS**: SELECT all'avvio → menu di configurazione (mostra la
-  versione), oppure in-game `L+Giù+Select` → Rosalina, versione+commit in
-  basso a sinistra. Ultima release ufficiale verificata ora:
-  **Luma3DS v13.5** (LumaTeam, 2 novembre 2026).
-- **Firmware Nintendo**: System Settings → Other Settings, versione in
-  basso a destra sullo schermo superiore. Il firmware 3DS non riceve più
-  aggiornamenti da Nintendo: l'ultima versione mai pubblicata è
-  **11.17.0-50** (maggio 2022) — se il sistema la mostra, è già definitivo.
-- Annotare qui la build di Luma3DS/firmware usata per i primi test riusciti,
-  come riferimento noto-funzionante nel caso l'hack SVC (sezione 4) smetta
-  di funzionare dopo un futuro aggiornamento di Luma3DS.
+- Backend di generazione codice preso **verbatim da DOSBox-X** (mantenuto,
+  non dal fork abbandonato), confermato byte-identico a `risc_armv4le.h`
+  del fork per la parte core.
+- Cache coerenza: **non** la via inizialmente proposta (SVC standard
+  `svcFlushProcessDataCache` da sole) — verificato che quelle coprono solo
+  la cache dati. Serve in aggiunta `svcInvalidateEntireInstructionCache`
+  (SVC 0x94), custom di Luma3DS, non del kernel stock. Implementato in
+  `platform/ctr/src/ctr_cache.c`.
+- Permesso di memoria RWX per il JIT: resta `ctr_memory.c` (Fase 0),
+  nessun cambiamento — ma vedi il punto da testare empiricamente più sotto.
+- Hook di integrazione nel decoder spostati da `cache_block_closing()`
+  (vestigiale in dosbox-staging) a `dyn_mem_set_access()`/
+  `dyn_cache_invalidate()` in `dyn_cache.h` — vedi `patches/`.
 
-## 2. Packaging: nota .3dsx vs .cia
+### File consegnati in questo pacchetto
 
-Importante per non fraintendere i risultati dei test tra una build e
-l'altra: **solo il `.cia`/`.cci` rispetta il manifest `.rsf`** (System
-Mode, SystemModeExt, SystemCallAccess, ecc.), perché solo lì `makerom`
-genera un vero ExHeader che il kernel applica alla creazione del processo.
-Un `.3dsx` lanciato dall'Homebrew Launcher **non ha ExHeader**: la sua
-memoria/priorità dipende dai default dell'Homebrew Launcher stesso (patchati
-da Luma3DS), non da `dosbox-3ds.legacy.rsf`/`dosbox-3ds.n3ds.rsf`. Quindi:
+- `platform/ctr/core_dynrec/risc_armv4le*.h` (6 file, da DOSBox-X, con
+  `risc_armv4le-common.h` adattato: hook 3DS spostato, `cache_block_before_
+  close()` aggiunto — mancava, causava errore di link).
+- `platform/ctr/src/ctr_cache.c`/`.h` (nuovo, sostituisce `ctr_cache.s`).
+- `platform/ctr/src/ctr_memory.c`/`.h` (invariati da Fase 0, copiati qui
+  per comodità).
+- `patches/core_dynrec.cpp.patch`, `patches/dyn_cache.h.patch` — patch
+  reali, testate con `patch -p1` contro un clone pulito e corrente di
+  dosbox-staging.
+- `GLUE_CHECKLIST.md` — stato verificato vs. congetturato, trappole del
+  preprocessore, cosa resta da compilare per davvero.
 
-- Per iterare rapidamente → `.3dsx`, ma la differenza 124MB/178MB tra i due
-  profili **non sarà osservabile** in questa modalità.
-- Per validare davvero i due profili di memoria → serve il `.cia`
-  installato via FBI o simile.
+### Non consegnato in questo pacchetto, deliberatamente
 
-## 3. Licenza
+L'adattamento riga-per-riga di `decoder.h`/`operators.h` stessi non è
+stato riscritto: il controllo incrociato dei simboli (vedi
+`GLUE_CHECKLIST.md`) dà un segnale positivo forte, ma solo una compilazione
+reale con devkitARM può confermare la compatibilità di tipo/firma. Non
+c'è devkitARM in questo ambiente — il prossimo passo concreto è montare
+una build (anche solo di prova, `-fsyntax-only`) con la toolchain di Fase 0
+contro questi file.
 
-GPL-2.0-or-later (dosbox-staging) è compatibile con una distribuzione sotto
-GPLv3, esercitando esplicitamente la clausola "or later" — nessun conflitto
-legale. Resta da sistemare, quando riscriverai il `README.md`/i file di
-testo: il `LICENSE` in root del fork attuale è testo integrale GPLv3,
-mentre gli header nei singoli sorgenti dicono ancora "version 2 ... or any
-later version". Rendilo esplicito da qualche parte (es. una riga nel
-README) così non sembra un refuso a chi guarda la repo.
+---
 
-## 4. La scoperta architetturale che ridefinisce il piano
+## Aggiornamento — Fase 2b (verifica del branch caricato, repo_1.zip)
 
-Dal clone diretto di `dosbox-staging/dosbox-staging` (non dal fork):
+Controllo richiesto dall'utente sul branch `staging-port` con i file di
+Fase 0/2 già integrati e dosbox-staging importato. Esito: **due file sono
+nel posto sbagliato**, più un problema reale in CMakeLists.txt non ancora
+coperto dalle patch precedenti.
 
-| Aspetto | Valore verificato oggi in dosbox-staging |
-|---|---|
-| Standard C++ | C++23 |
-| Build system | CMake ≥3.25 + vcpkg (niente Meson, niente autotools) |
-| Libreria finestre/input | **SDL3** (non SDL2) |
-| Dipendenze vcpkg | asio, gtest, iir1, libmt32emu, libpng, opusfile, fluidsynth, sdl3 |
-| Backend dynrec ARM disponibili | **solo `risc_armv8le.h` (AArch64)** e `risc_x64.h` |
+### 1. Collocazione sbagliata (da correggere prima di qualunque build)
 
-Il punto critico è l'ultimo: **non esiste più, nel codice upstream, un
-backend del dynamic recompiler per ARM a 32 bit** (il vecchio
-`risc_armv4le.h` usato dal fork per l'ARMv6K del 3DS è stato rimosso dal
-progetto). L'ARM11 MPCore del 3DS è strettamente a 32 bit: non può eseguire
-le istruzioni AArch64 che `risc_armv8le.h` genera. Risultato: **oggi
-dosbox-staging non ha alcun modo di fare JIT sulla CPU del 3DS.**
+Trovato nel branch caricato:
+- `ctr_memory.c`/`.h` in `platform/ctr/src/` (root del repo) — questa è
+  la struttura di comodo usata per CONSEGNARE il pacchetto zip, non la
+  destinazione reale. Va in `src/platform/ctr/`.
+- `ctr_cache.c`/`.h` in `src/cpu/platform/ctr/` — posizione diversa
+  ancora, e diversa da `ctr_memory.c`. Va anche questo in
+  `src/platform/ctr/`, accanto a `ctr_memory.c`.
 
-Lato positivo: il punto di estensione per impostare i permessi di memoria
-del JIT è oggi molto più pulito che nel DOSBox classico. In
-`src/cpu/dyn_cache.h` c'è un'unica funzione `dyn_mem_set_access(ptr, size,
-execute)` con rami `#elif defined(HAVE_MPROTECT)` / `#elif defined(WIN32)`
-— un ramo `#elif defined(__3DS__)` lì dentro, che chiami
-`_SetMemoryPermission()` da `platform/ctr/src/ctr_memory.c` (vedi sezione
-5), è l'unico punto da toccare per ricollegare l'hack, una volta scritto un
-backend. Non ci sono più le due chiamate sparse e inconsistenti che c'erano
-nel fork originale.
+Conseguenza concreta: gli `#include` relativi già scritti in
+`risc_armv4le-common.h` (`../../platform/ctr/ctr_memory.h`, `.../ctr_cache.h`)
+e nella patch di `dyn_cache.h` (`../platform/ctr/ctr_memory.h`,
+`.../ctr_cache.h`) assumono entrambi `src/platform/ctr/` — con la
+collocazione attuale, nessuno dei quattro include si risolve. Non è un
+dettaglio stilistico, la build si fermerebbe su "file non trovato" al
+primo tentativo.
 
-Anche `OPT_FORCE_DYNREC` ("Force DYNREC dynamic recompiler, not x86-64
-optimized") esiste ancora come opzione CMake: il progetto prevede
-concettualmente target non-x86-64, semplicemente nessuno ha scritto il
-file per ARM a 32 bit nella base attuale. È quindi un componente mancante
-ben definito da reinserire, non una riprogettazione del subsystem CPU.
+**Correzione**: spostare entrambe le coppie di file in `src/platform/ctr/`
+(creare la cartella se non esiste), lasciando invariati gli `#include`
+nelle patch già consegnate — sono scritti assumendo proprio questa
+posizione.
 
-## 5. Cosa consegna questa Fase 0 (file pronti nel repo)
+### 2. CMake: il fallimento segnalato è esattamente quello atteso, più un bug trovato leggendo oltre
 
-- `toolchain/devkitarm-3ds.cmake` — toolchain file CMake per devkitARM
-  (ARMv6K/MPCore). **Non testato contro un'installazione reale di
-  devkitARM** (non disponibile in questo ambiente): verificare i path
-  (`DEVKITPRO`/`DEVKITARM`, portlibs) e la compatibilità dei flag prima di
-  fidarsene in CI.
-- `.github/workflows/build-3ds.yml` — pipeline CI a matrice che produce i
-  due binari (`dosbox-3ds-legacy`, `dosbox-3ds-n3ds`) via il container
-  Docker ufficiale `devkitpro/devkitarm`. **Fallirà di proposito** finché
-  non esiste un target CMake reale da compilare (Fase 1) — documenta la
-  forma della pipeline, non è ancora operativa.
-- `platform/ctr/rsf/dosbox-3ds.legacy.rsf` e `.../dosbox-3ds.n3ds.rsf` — i
-  due manifest, identici tranne `SystemModeExt` (124MB vs 178MB) e
-  `UniqueId` (diversi apposta, così i due CIA possono coesistere installati
-  insieme; cambialo se preferisci che l'uno sostituisca l'altro).
-- `platform/ctr/src/ctr_memory.c`/`.h` — versione corretta dell'hack SVC
-  per ottenere memoria RWX. Rispetto all'originale: valori di ritorno
-  propagati invece di un semplice `printf`, risultato cachato (non rilancia
-  `svcBackdoor` ad ogni allocazione), e una `ctr_memory_jit_available()`
-  interrogabile per decidere *prima* di eseguire codice JIT se è il caso di
-  usarlo o ripiegare su un core interprete. **Non corregge** la fragilità
-  intrinseca dell'offset kernel hardcoded in `ctrEnableAllServices()` —
-  quello resta un rischio noto, non eliminabile senza re-reversare l'offset
-  per ogni versione di kernel/Luma3DS. È pronto per essere agganciato al
-  `dyn_mem_set_access()` di dosbox-staging in Fase 2, ma utilizzabile anche
-  prima per qualunque altra necessità di memoria eseguibile.
+Confermato: `CMakeLists.txt` nel branch caricato non ha ancora nessuna
+delle modifiche di Fase 2b (il blocco di rilevamento CPU si ferma ancora a
+x86_64/arm64, `FATAL_ERROR "Unknown processor"` per qualunque altro
+valore di `CMAKE_SYSTEM_PROCESSOR`, incluso "arm" impostato dal nostro
+toolchain file). Il fallimento segnalato è quindi normale, non un sintomo
+di qualcos'altro rotto — mancava semplicemente questo pezzo, mai
+consegnato prima d'ora.
 
-## 6. Roadmap
+Consegnate ora due nuove patch:
+- `patches/CMakeLists.txt.patch` — aggiunge il ramo `elseif
+  (CMAKE_SYSTEM_PROCESSOR STREQUAL "arm")` con `C_TARGET_CPU_ARM32 ON` e
+  le macro companion (`C_DYNREC ON`, `C_DYNAMIC_X86 OFF`, `C_FPU_X86 OFF`,
+  `C_UNALIGNED_MEMORY OFF`, `C_PER_PAGE_W_OR_X OFF`).
+- `patches/dosbox_config.h.in.cmake.patch` — aggiunge
+  `#cmakedefine01 C_TARGET_CPU_ARM32` e le due define legacy
+  (`ARMV7LE`/`C_TARGETCPU`) richieste da `risc_armv4le.h` per scegliere
+  correttamente la variante `-o3.h` (vedi la trappola del preprocessore
+  già descritta in `GLUE_CHECKLIST.md`).
 
-### Fase 1 — bring-up funzionale (core_normal, nessun JIT)
+**Bug trovato leggendo oltre il blocco previsto**: più sotto in
+`CMakeLists.txt` c'è un `set(C_PER_PAGE_W_OR_X ON)` incondizionato (riga
+~335 nella versione clonata per questa verifica) che avrebbe
+silenziosamente sovrascritto l'OFF impostato nel nuovo ramo ARM32,
+vanificando la scelta di tenere la cache del JIT permanentemente RWX.
+Corretto anche quello, avvolgendolo in `if (NOT C_TARGET_CPU_ARM32)`.
 
-Obiettivo: boot corretto e testabile sul New 3DS XL, senza velocità come
-priorità. Lavoro principale: il layer `ctr_*` da riscrivere contro la
-struttura più modulare di dosbox-staging (oggi niente più un unico
-`sdlmain.cpp` monolitico da sostituire — ci sono `src/gui/mapper.cpp`,
-`src/gui/render/`, `src/gui/clipboard.cpp`, `src/gui/titlebar.cpp`,
-`src/gui/window_geometry.cpp` separati). Mappatura indicativa
-responsabilità vecchio → nuovo (da raffinare quando si entra nel codice):
+Le quattro patch (le due di Fase 2 più queste due nuove) sono state
+verificate applicarsi **tutte e quattro in sequenza, senza conflitti**, su
+un clone pulito e corrente di dosbox-staging.
 
-| File del fork abbandonato | Responsabilità | Area corrispondente in dosbox-staging |
-|---|---|---|
-| `ctr_main.cpp` | loop principale, init SDL/libctru | da sostituire con un ingresso dedicato, non più uno "sdlmain.cpp" unico |
-| `ctr_gfx.h`/`.cpp` | asset e stato pannelli schermo inferiore | nuovo codice, nessun equivalente diretto in staging (era già tutto custom) |
-| `ctr_input.cpp` | touch, tasti, Circle Pad/C-Stick → mouse/joystick | da agganciare a `src/gui/mapper.cpp` e all'input DOS (`KEYBOARD_AddKey`, `Mouse_CursorMoved`, `JOYSTICK_Move_*` — verificarne i nomi attuali in staging, possono essere stati rinominati nel refactor) |
-| `ctr_memory.c`/`.h` | permesso RWX per il JIT | vedi sezione 4/5, aggancio a `dyn_mem_set_access()` |
-| `Makefile.ctr` | build | sostituito da `toolchain/devkitarm-3ds.cmake` + target CMake dedicato |
-| `ctr/template.rsf` | manifest CIA | `platform/ctr/rsf/*.rsf` (sezione 5) |
+### Stato dopo questa consegna
 
-In questa fase: `cpu_core=normal` (o `simple`), nessun lavoro sul dynrec.
+- `GLUE_CHECKLIST.md` punto 1 ("config header mancante") risolto.
+- Rimane aperto: spostare i file (sezione 1 sopra — non automatizzato qui,
+  da fare sul tuo branch), poi una vera build con devkitARM (unico modo
+  per scoprire errori di tipo/firma che un controllo per-nome non vede),
+  poi il test empirico Luma3DS v9.0+ sui permessi SVC.
 
-### Fase 2 — prestazioni (dynrec ARM a 32 bit)
+---
 
-Reinserire un backend per `core_dynrec` equivalente a `risc_armv4le.h` (e
-companion `-common.h`/`-o3.h`/`-thumb*.h`) adattato alle interfacce attuali
-di `decoder.h`/`decoder_basic.h`/`decoder_opcodes.h` di dosbox-staging (da
-verificare quanto sono cambiate rispetto al DOSBox classico/al fork — non
-assumere che siano identiche). Aggancio della gestione memoria tramite il
-ramo `#elif defined(__3DS__)` in `dyn_mem_set_access()`, usando
-`ctr_memory.c` corretto di questa Fase 0. Solo dopo che la Fase 1 produce
-una baseline corretta e testata, per non confondere bug di correttezza con
-bug di generazione di codice JIT.
+## Aggiornamento — Fase 2c (dietrofront sul CMakeLists.txt ufficiale)
 
-### Non ancora pianificato (esplicitamente rimandato)
+Il fallimento su GitHub Actions ("Unknown system Generic") ha confermato,
+con prove concrete, che far passare la build 3DS dal `CMakeLists.txt`
+ufficiale di dosbox-staging era la strada sbagliata — esattamente quello
+che la Fase 0 aveva già deciso di evitare, deviazione poi persa di vista
+durante la Fase 2b. Letto oltre il punto di errore: quel file richiede,
+tutti `REQUIRED` senza alternativa per il 3DS, vcpkg attivo più
+`find_package` su SDL3, SDL3_image, iir, PNG, OpenGL, FluidSynth, MT32Emu.
+Continuare avrebbe significato una ventina di cicli di patch-and-retry su
+GitHub Actions, uno per ogni dipendenza mancante.
 
-- Supporto a modelli Old 2DS/Old 3DS con profilo CPU/RAM dedicato oltre ai
-  due profili attuali.
-- Approfondimento mouse-su-joystick oltre a quanto già presente nel fork.
-- Redesign del gesto di attivazione pannelli sullo schermo inferiore.
+### Decisione
+
+Le due patch di Fase 2b sul `CMakeLists.txt` ufficiale sono **ritirate**
+(spostate in `patches/deprecated/`, non cancellate, per riferimento). Al
+loro posto: `platform/ctr/CMakeLists.txt`, un progetto CMake **a sé
+stante** che non include né invoca in alcun modo il `CMakeLists.txt` di
+dosbox-staging.
+
+### Perché uno smoke test prima dell'emulatore vero
+
+Prima di rischiare di scoprire contemporaneamente due categorie di
+problemi — "la toolchain/CI funziona?" e "il codice di dosbox-staging
+compila per questo target?" — meglio isolarle. `platform/ctr/hello/main.c`
+è un programma libctru banale, zero dipendenze da dosbox-staging: se
+fallisce, il problema è nella toolchain o nella CI, non nel codice che
+stiamo migrando. Se passa e il `.3dsx` risultante si avvia davvero sul tuo
+New3DS XL, abbiamo la conferma che l'intera catena (devkitARM → CMake →
+CI → packaging `.3dsx`) funziona, prima di aggiungere qualunque sorgente
+reale dell'emulatore.
+
+### Consegnato in questo pacchetto
+
+- `platform/ctr/CMakeLists.txt` + `platform/ctr/hello/main.c` (nuovo,
+  destinazione: root del repo, non `src/`).
+- `.github/workflows/build-3ds.yml` aggiornato per costruire questo
+  smoke test invece del target (non ancora esistente) dell'emulatore.
+- Tutto il resto di Fase 2/2b invariato e riconfermato valido: le due
+  patch su `core_dynrec.cpp`/`dyn_cache.h`, `ctr_memory.c`/`.h`,
+  `ctr_cache.c`/`.h`, i backend `risc_armv4le*.h`, i due `.rsf`.
+
+### Prossimo passo, nell'ordine
+
+1. Far girare questo smoke test su GitHub Actions — deve produrre
+   `hello.3dsx` come artifact scaricabile.
+2. Provarlo davvero sul New3DS XL (Homebrew Launcher) — deve mostrare il
+   testo e rispondere a START.
+3. Solo dopo 1 e 2 confermati: iniziare ad aggiungere, un file alla volta
+   e non a blocchi, il sottoinsieme reale di sorgenti di dosbox-staging a
+   `platform/ctr/CMakeLists.txt` come secondo target — scegliendo quali
+   file in base a errori di compilazione reali, non per congettura.
+
+---
+
+## Aggiornamento — smoke test confermato su hardware reale
+
+`hello.3dsx` compilato via CI e testato sul New3DS XL dell'utente: parte,
+mostra il testo sullo schermo superiore, risponde a START (uscita pulita).
+
+**Significato**: l'intera catena devkitARM → CMake → CI → packaging
+`.3dsx` → Homebrew Launcher → hardware funziona, confermata non solo in
+teoria ma su un New3DS XL vero. Da qui in avanti, qualunque problema sarà
+nel codice sorgente che aggiungiamo, non nella toolchain — la distinzione
+che questo smoke test doveva stabilire prima di rischiare di confonderle.
+
+Prossimo passo: aggiungere un secondo target a `platform/ctr/CMakeLists.txt`
+che compili un primo sottoinsieme reale di sorgenti di dosbox-staging,
+scelto e ampliato in base a errori di compilazione reali — non deciso in
+blocco a priori, per non ripetere l'errore già fatto con il CMakeLists.txt
+ufficiale.
+
+---
+
+## Aggiornamento — Fase 3 (primo lotto reale di sorgenti dosbox-staging)
+
+Nota di trasparenza: non ho modo di eseguire la tua CI da qui (nessun
+accesso al tuo GitHub Actions, nessun devkitARM in questo ambiente), quindi
+"verifica via CI" l'hai da fare tu lanciando il prossimo push — io ho
+preparato il lotto con la massima diligenza possibile per lettura diretta
+dei file, non per categoria/cartella.
+
+### Metodo
+
+Non ho preso "tutta `src/utils/`" alla cieca. Ho letto la catena di
+`#include` di ogni singolo `.cpp` candidato, perché anche dentro `utils/`
+alcuni file nascondono dipendenze pesanti: `rwqueue.cpp`, per esempio,
+include `capture/image/image_saver.h`, `audio/audio_frame.h`,
+`midi/midi.h`, `gui/render/render.h` — quasi certamente istanziazioni
+esplicite di template per tipi concreti usati altrove, non bisogni reali
+della classe in sé, ma comunque dipendenze che trascinerebbero dentro
+SDL3/FluidSynth. **Escluso da questo lotto.**
+
+### File aggiunti
+
+```
+src/utils/string_utils.cpp
+src/utils/rgb888.cpp
+src/utils/unicode_encodings.cpp
+src/utils/env_utils.cpp
+src/libs/loguru/loguru.cpp   <- necessario: unicode_encodings.cpp chiama LOG_WARNING
+```
+
+Chiusura delle dipendenze verificata a mano, file per file: solo libreria
+standard C++ più `misc/{compiler,messages,types,logging,support,
+std_filesystem}.h`, `dosbox.h`, `dosbox_config.h` (ora generato per
+davvero, vedi sotto), `libs/loguru/loguru.hpp`. Nessuna traccia di SDL3,
+FluidSynth, mt32emu, PNG in tutta questa catena.
+
+### Il pezzo che mancava: `dosbox_config.h` generato per davvero
+
+Girando la catena di include ho scoperto che `misc/compiler.h` include
+`dosbox_config.h` — lo stesso file che dosbox-staging genera da
+`src/dosbox_config.h.in.cmake` via `configure_file()`. Visto che non
+passiamo più dal `CMakeLists.txt` ufficiale, quella generazione non
+avveniva da nessuna parte: l'ho aggiunta direttamente in
+`platform/ctr/CMakeLists.txt`, con un `configure_file()` nostro. Per i
+flag che sono vere decisioni architetturali (`C_TARGET_CPU_ARM32`,
+`C_DYNREC`, `C_PER_PAGE_W_OR_X=0`, ecc.) ho messo i valori già decisi
+nelle fasi precedenti. Per i flag che sono genuinamente feature-detection
+(`HAVE_STRNLEN`, `HAVE_CLOCK_GETTIME`, ecc.) ho rifatto con
+`check_include_file`/`check_symbol_exists` **gli stessi controlli reali**
+che fa il `CMakeLists.txt` ufficiale — eseguiti per davvero contro
+devkitARM alla tua prossima build, non indovinati da me.
+
+### Rischi noti, lasciati aperti di proposito
+
+Non ho provato a risolverli per congettura — meglio una risposta vera dal
+compilatore reale alla prossima CI che un'altra mia ipotesi sbagliata
+(vedi i precedenti con i numeri di SVC):
+- `misc/support.h` e `loguru.cpp` usano entrambi `<thread>`/`<pthread.h>`
+  — se il supporto pthread di devkitARM per 3DS sia completo non è
+  verificabile da qui.
+- `loguru.cpp` include `<regex>` — il supporto `<regex>` di libstdc++ su
+  toolchain embedded è stato storicamente incompleto in alcuni casi.
+- Il percorso `LOGURU_SYSLOG`/`<syslog.h>` di `loguru.cpp` è disattivato
+  di default (non lo definiamo) — dovrebbe essere innocuo, segnalato qui
+  solo perché non resti un mistero se emergesse comunque.
+
+### Prossimo passo
+
+Push, lanciare la CI, mandarmi l'output. Se compila, il prossimo lotto
+andrà scelto allo stesso modo — un file alla volta, dipendenze lette a
+mano, non per cartella. Se fallisce, l'errore reale ci dirà esattamente
+quale delle incognite sopra era il problema, invece di continuare a
+indovinare.

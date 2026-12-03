@@ -9,10 +9,19 @@ name: Build 3DS toolchain smoke test
 # Current job: confirm devkitARM + CMake + this CI container can produce
 # a working .3dsx from platform/ctr/CMakeLists.txt's standalone smoke-test
 # project (hello/main.c), and let you download it to actually try on the
-# New3DS XL. Once that's confirmed working on real hardware, this
-# workflow is where the real two-profile emulator build (legacy/n3ds)
-# gets reintroduced, once platform/ctr/CMakeLists.txt has a second target
-# for it.
+# New3DS XL. Confirmed working on real hardware (New3DS XL) as of Fase 3.
+#
+# `cmake --build build-smoketest` below now also builds the Fase 3 static
+# library target (dosbox3ds_core_partial, a first real dosbox-staging
+# source batch) added in platform/ctr/CMakeLists.txt - no workflow change
+# needed for that, it's a normal target in the same project and the
+# verbose build log will show its compiler errors plainly if any. The
+# .3dsx upload step below still only concerns the hello executable, since
+# a static library isn't something to flash to the console.
+#
+# Once there's a real emulator executable target (not just this library),
+# this workflow is where the two-profile build (legacy/n3ds) gets
+# reintroduced.
 
 on:
   push:

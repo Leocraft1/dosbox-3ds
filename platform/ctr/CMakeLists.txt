@@ -34,11 +34,110 @@
 # real build errors once this smoke test confirms the pipeline works.
 
 cmake_minimum_required(VERSION 3.25)
-project(dosbox3ds_toolchain_smoketest LANGUAGES C)
+project(dosbox3ds_toolchain_smoketest LANGUAGES C CXX)
 
 if(NOT DEFINED ENV{DEVKITPRO})
   message(FATAL_ERROR "DEVKITPRO is not set. export DEVKITPRO=<path to>devkitpro")
 endif()
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# ---------------------------------------------------------------------------
+# First real dosbox-staging source batch (post-smoke-test milestone)
+# ---------------------------------------------------------------------------
+# Chosen by reading each file's actual #include chain by hand (not by
+# category/folder name), specifically to stay clear of anything pulling in
+# SDL3/FluidSynth/mt32emu/PNG - see MIGRATION.md, "Fase 3" for the full
+# trace. Verified dependency closure for this batch: C++ stdlib, misc/
+# {compiler,messages,types,logging,support,std_filesystem}.h, dosbox.h,
+# dosbox_config.h (generated below), libs/loguru/{loguru.hpp,loguru.cpp}.
+#
+# KNOWN OPEN RISKS in this batch, deliberately not resolved by guessing -
+# let the real devkitARM compiler/linker answer them on the next CI run:
+#   - misc/support.h and loguru.cpp both pull in <thread>/<pthread.h>.
+#     Whether devkitARM's bundled libstdc++/newlib fully support
+#     std::thread/pthreads on the 3DS is genuinely uncertain from reading
+#     alone.
+#   - loguru.cpp includes <regex> - devkitARM's libstdc++ <regex> support
+#     has historically been incomplete on some embedded toolchains.
+#   - loguru.cpp's LOGURU_SYSLOG/<syslog.h> path is OFF by default
+#     (untouched #if LOGURU_SYSLOG, we don't define it) - should be a
+#     non-issue, flagged here so it's not a mystery if it somehow isn't.
+set(DOSBOX_SRC "${CMAKE_CURRENT_SOURCE_DIR}/../../src")
+
+include(CheckIncludeFile)
+include(CheckSymbolExists)
+
+# Real, toolchain-verified feature checks - mirrors the specific subset of
+# checks the stock root CMakeLists.txt performs (see MIGRATION.md) that
+# are relevant to this batch's actual header chain, run for real against
+# devkitARM rather than guessed.
+check_include_file("strings.h"   HAVE_STRINGS_H)
+check_include_file("stdlib.h"    HAVE_STDLIB_H)
+check_include_file("sys/types.h" HAVE_SYS_TYPES_H)
+check_symbol_exists(strnlen       "string.h" HAVE_STRNLEN)
+check_symbol_exists(clock_gettime "time.h"   HAVE_CLOCK_GETTIME)
+
+# Architecture/design decisions (not platform probes - these are choices
+# already made and documented in MIGRATION.md/GLUE_CHECKLIST.md, not
+# things a check_* call could answer):
+set(C_TARGET_CPU_ARM32  1)
+set(C_TARGET_CPU_ARM    0)
+set(C_TARGET_CPU_X86    0)
+set(C_UNALIGNED_MEMORY  0)
+set(C_PER_PAGE_W_OR_X   0)
+set(C_DYNAMIC_X86       0)
+set(C_DYNREC            1)
+set(C_FPU_X86           0)
+# Everything below is simply not available/applicable on this platform;
+# set OFF rather than probed, since no devkitARM equivalent exists to
+# probe for.
+set(C_OPENGL            0)
+set(C_DEBUGGER          0)
+set(C_HEAVY_DEBUGGER    0)
+set(C_MT32EMU           0)
+set(C_MANYMOUSE         0)
+set(SUPPORT_XINPUT2     0)
+set(C_ALSA              0)
+set(C_ZLIB_NG           0)
+set(HAVE_FD_ZERO)
+set(HAVE_BUILTIN_AVAILABLE)
+set(HAVE_BUILTIN_CLEAR_CACHE)  # deliberately not set even though devkitARM's
+                                # GCC supports the builtin - see dyn_cache.h
+                                # patch, __3DS__ branch is checked first and
+                                # must stay the one actually used
+set(HAVE_MPROTECT)             # no real mprotect() on 3DS, see ctr_memory.c
+set(HAVE_MMAP)                 # no real mmap() on 3DS, see dyn_cache.h patch
+set(HAVE_MAP_JIT)
+set(HAVE_PTHREAD_WRITE_PROTECT_NP)
+set(HAVE_SYS_ICACHE_INVALIDATE)
+set(HAVE_PTHREAD_SETNAME_NP)
+set(HAVE_SETPRIORITY)
+set(HAVE_STRUCT_DIRENT_D_TYPE)
+set(HAVE_LIBGEN_H)
+set(HAVE_NETINET_IN_H)
+set(HAVE_SYS_SOCKET_H)
+set(HAVE_SYS_XATTR_H)
+
+configure_file(
+  "${DOSBOX_SRC}/dosbox_config.h.in.cmake"
+  "${CMAKE_CURRENT_BINARY_DIR}/include/dosbox_config.h"
+)
+
+add_library(dosbox3ds_core_partial STATIC
+  "${DOSBOX_SRC}/utils/string_utils.cpp"
+  "${DOSBOX_SRC}/utils/rgb888.cpp"
+  "${DOSBOX_SRC}/utils/unicode_encodings.cpp"
+  "${DOSBOX_SRC}/utils/env_utils.cpp"
+  "${DOSBOX_SRC}/libs/loguru/loguru.cpp"
+)
+target_include_directories(dosbox3ds_core_partial PUBLIC
+  "${CMAKE_CURRENT_BINARY_DIR}/include"
+  "${DOSBOX_SRC}"
+  "${DOSBOX_SRC}/libs/loguru"
+)
+target_compile_definitions(dosbox3ds_core_partial PRIVATE __3DS__)
 
 add_executable(hello hello/main.c)
 target_link_libraries(hello PRIVATE ctru m)
