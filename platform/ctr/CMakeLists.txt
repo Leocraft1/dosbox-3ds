@@ -135,7 +135,14 @@ add_library(dosbox3ds_core_partial STATIC
 target_include_directories(dosbox3ds_core_partial PUBLIC
   "${CMAKE_CURRENT_BINARY_DIR}/include"
   "${DOSBOX_SRC}"
-  "${DOSBOX_SRC}/libs/loguru"
+  "${DOSBOX_SRC}/libs"
+  # misc/logging.h does `#include "loguru/loguru.hpp"` - it wants the
+  # PARENT of loguru/ on the search path, not the loguru/ directory
+  # itself. First attempt at this line was `${DOSBOX_SRC}/libs/loguru`,
+  # which is wrong for exactly this reason - confirmed by the real build
+  # error ("loguru/loguru.hpp: No such file or directory"), not caught by
+  # the earlier by-hand include-chain reading, which looked at what
+  # loguru.cpp itself includes, not how OTHER files reference it.
 )
 target_compile_definitions(dosbox3ds_core_partial PRIVATE __3DS__)
 
