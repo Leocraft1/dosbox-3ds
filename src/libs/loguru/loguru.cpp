@@ -86,6 +86,19 @@
 	#ifndef LOGURU_STACKTRACES
 		#define LOGURU_STACKTRACES 0
 	#endif
+#elif defined(__3DS__)
+	// devkitARM's pthread.h declares pthread_t as a pointer to an
+	// incomplete struct (confirmed by a real build failure: "class type
+	// '__pthread_t' is incomplete") and doesn't implement the
+	// non-portable extensions loguru's LOGURU_PTHREADS path uses
+	// (pthread_getname_np). Forcing this to 0 here (not via a
+	// command-line -D, which the unconditional #define two lines below
+	// in the #else branch would silently clobber) routes both call
+	// sites in this file to their already-existing generic fallbacks
+	// (see get_thread_name(): "Thread names unsupported" / the
+	// std::hash<std::thread::id> branch), not to new code.
+	#define LOGURU_PTHREADS    0
+	#define LOGURU_WINTHREADS  0
 #else
 	#define LOGURU_PTHREADS    1
 	#define LOGURU_WINTHREADS  0
@@ -433,6 +446,21 @@ namespace loguru
 		CHECK_F(bytes_needed >= 0, "Bad string format: '%s'", format);
 		char* buff = (char*)malloc(bytes_needed+1);
 		vsnprintf(buff, bytes_needed+1, format, vlist);
+		return Text(buff);
+#elif defined(__3DS__)
+		// vasprintf() is a GNU/BSD extension devkitARM's newlib doesn't
+		// provide (confirmed by a real build failure: "'vasprintf' was
+		// not declared in this scope"). Portable two-pass vsnprintf
+		// replacement: va_copy first since vlist gets consumed by the
+		// length-probing call and would otherwise be invalid for the
+		// second, real formatting call.
+		va_list vlist_copy;
+		va_copy(vlist_copy, vlist);
+		int bytes_needed = vsnprintf(nullptr, 0, format, vlist_copy);
+		va_end(vlist_copy);
+		CHECK_F(bytes_needed >= 0, "Bad string format: '" LOGURU_FMT(s) "'", format);
+		char* buff = (char*)malloc(static_cast<size_t>(bytes_needed) + 1);
+		vsnprintf(buff, static_cast<size_t>(bytes_needed) + 1, format, vlist);
 		return Text(buff);
 #else
 		char* buff = nullptr;
@@ -2037,6 +2065,24 @@ namespace loguru
 	{
 		s_signal_options = signal_options;
 
+#if defined(__3DS__)
+		// devkitARM's newlib <signal.h> doesn't implement the extended
+		// POSIX sigaction() API (confirmed by a real build failure:
+		// "'SA_SIGINFO' was not declared", "'struct sigaction' has no
+		// member named 'sa_sigaction'") - only the baseline ISO C
+		// signal(). That's a different handler signature
+		// (void(*)(int), not the three-argument sa_sigaction form
+		// signal_handler() above is written for), so it can't be
+		// wired in as a drop-in replacement here. Rather than write a
+		// second, differently-shaped handler for one platform this
+		// early in the port, this is a no-op for now: it keeps
+		// install_signal_handlers() callable (and therefore
+		// loguru::init() linkable) without pretending to install
+		// anything. Revisit if/when crash-time diagnostics on real
+		// hardware turn out to matter enough to justify a proper
+		// signal()-based 3DS-specific handler.
+		return;
+#else
 		struct sigaction sig_action;
 		memset(&sig_action, 0, sizeof(sig_action));
 		sigemptyset(&sig_action.sa_mask);
@@ -2064,6 +2110,7 @@ namespace loguru
 		if (signal_options.sigterm) {
 			CHECK_F(sigaction(SIGTERM, &sig_action, NULL) != -1, "Failed to install handler for SIGTERM");
 		}
+#endif // defined(__3DS__)
 	}
 } // namespace loguru
 
