@@ -131,6 +131,18 @@ add_library(dosbox3ds_core_partial STATIC
   "${DOSBOX_SRC}/utils/unicode_encodings.cpp"
   "${DOSBOX_SRC}/utils/env_utils.cpp"
   "${DOSBOX_SRC}/libs/loguru/loguru.cpp"
+  # --- second batch ---
+  # misc/messages_adjust.cpp: checked both its own #include list AND
+  # private/messages_adjust.h's (just <string>) - genuinely isolated.
+  # image_decoder.cpp was considered and EXCLUDED this round: its own
+  # #include list looks light, but image_decoder.h itself pulls in
+  # hardware/video/vga.h, which pulls config/config.h, config/setup.h,
+  # hardware/port.h - a different, not-yet-vetted subsystem. Don't add it
+  # later without checking that chain again, and don't assume a file is
+  # safe from its .cpp's includes alone - check every header it includes
+  # too (this is exactly the lesson from the loguru/logging.h include-path
+  # issue a few steps back).
+  "${DOSBOX_SRC}/misc/messages_adjust.cpp"
 )
 target_include_directories(dosbox3ds_core_partial PUBLIC
   "${CMAKE_CURRENT_BINARY_DIR}/include"
